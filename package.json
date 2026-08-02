@@ -39,7 +39,9 @@
     "package:linux:rpm": "tsx scripts/package.ts linux rpm",
     "package:linux:pacman": "tsx scripts/package.ts linux pacman",
     "postinstall": "electron-builder install-app-deps",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "test": "tsx --test \"src/main/**/*.test.ts\"",
+    "test:provider-core": "tsx scripts/providerCoreAcceptance.ts"
   },
   "devDependencies": {
     "@bufbuild/buf": "^1.71.0",
@@ -71,6 +73,7 @@
     "vite": "^7.3.6"
   },
   "dependencies": {
-    "dbus-next": "0.10.2"
+    "dbus-next": "0.10.2",
+    "json5": "^2.2.3"
   }
 }

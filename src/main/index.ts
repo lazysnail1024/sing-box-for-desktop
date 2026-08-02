@@ -19,6 +19,7 @@ import type { RuntimeCrashCaptureResult } from "./appReports";
 import { registerApplication } from "./application";
 import { registerDaemonBridge } from "./bridge";
 import { registerCore } from "./core";
+import { registerConfiguration } from "./configuration";
 import { settingsDatabase } from "./database";
 import { developmentRendererURL, developmentSwitchValue } from "./development";
 import { hasLoginItemArgument, migrateLoginItem, wasOpenedAtLogin } from "./loginItem";
@@ -383,6 +384,7 @@ if (!singleInstanceLock) {
     registerOpenConnectBrowser();
     registerSetup(() => daemonState.retryConnection());
     registerCore();
+    registerConfiguration();
     registerReports();
     registerPreferences();
     registerProfiles();

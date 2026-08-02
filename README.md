@@ -2,6 +2,9 @@
 
 Experimental Windows client for sing-box, the universal proxy platform.
 
+This fork adds an experimental Desktop-side proxy provider compiler. See
+[Proxy Providers](PROXY_PROVIDERS.md) for its source format and compatibility limits.
+
 Linux support is on the way.
 
 ## License

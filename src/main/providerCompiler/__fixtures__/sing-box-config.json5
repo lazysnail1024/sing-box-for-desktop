@@ -1,0 +1,8 @@
+{
+  // Remote route and DNS fields are intentionally ignored by later stages.
+  outbounds: [
+    { type: "vless", tag: "node-a", server: "a.example.com", server_port: 443 },
+    { type: "direct", tag: "direct" },
+  ],
+  route: { final: "node-a" },
+}

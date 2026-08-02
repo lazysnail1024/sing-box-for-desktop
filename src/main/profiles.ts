@@ -15,6 +15,8 @@ import type {
   ProfilesState,
 } from "../shared/ipc";
 import { writeApplicationCacheFile } from "./appCache";
+import { compileConfiguration } from "./configuration";
+import type { CompileResult } from "./providerCompiler/types";
 import { desktopService } from "./daemon";
 import { Preference, settingsDatabase } from "./database";
 import { oomStartOptions } from "./settings";
@@ -165,10 +167,6 @@ function notifyChanged() {
   }
 }
 
-async function checkConfig(content: string): Promise<void> {
-  await applicationService.checkConfig({ content });
-}
-
 async function readLimitedResponse(
   response: Response,
   maximumBytes: number,
@@ -280,7 +278,7 @@ async function importProfileData(
 ): Promise<void> {
   if (fileName.toLowerCase().endsWith(".bpf")) {
     const content = await applicationService.decodeProfile({ data });
-    await checkConfig(content.config);
+    await compileConfiguration(content.config);
     const remote = content.type === ProfileContent_Type.REMOTE;
     // Shared profile files carry LastUpdated in either seconds or milliseconds.
     let lastUpdated: number | undefined;
@@ -328,24 +326,151 @@ async function encodeProfileData(id: string): Promise<Uint8Array> {
   return encoded.data;
 }
 
-async function startServiceWithContent(content: string): Promise<void> {
+interface ProviderRefreshState {
+  profileId: string;
+  semanticHash: string;
+  retryCount: number;
+}
+
+const PROVIDER_REFRESH_MINIMUM_RETRY_MILLISECONDS = 60_000;
+const PROVIDER_REFRESH_MAXIMUM_RETRY_MILLISECONDS = 15 * 60_000;
+let providerRefreshState: ProviderRefreshState | null = null;
+let providerRefreshTimer: NodeJS.Timeout | null = null;
+
+async function startServiceWithCompiledResult(
+  profileId: string,
+  compiled: CompileResult,
+): Promise<void> {
   if (desktopService === null) {
     throw new Error("daemon is not available");
   }
-  await desktopService.startService({
-    configContent: content,
-    options: await oomStartOptions(),
-  });
+  const unchanged =
+    daemonState.status === ServiceStatus_Type.STARTED &&
+    providerRefreshState?.profileId === profileId &&
+    providerRefreshState.semanticHash === compiled.semanticHash;
+  if (!unchanged) {
+    await desktopService.startService({
+      configContent: compiled.content,
+      options: await oomStartOptions(),
+    });
+  }
+  configureProviderRefresh(profileId, compiled);
 }
 
-async function reloadIfSelectedAndRunning(id: string): Promise<void> {
+async function startServiceWithContent(profileId: string, content: string): Promise<void> {
+  const compiled = await compileConfiguration(content);
+  await startServiceWithCompiledResult(profileId, compiled);
+}
+
+async function reloadIfSelectedAndRunning(
+  id: string,
+  compiled?: CompileResult,
+): Promise<void> {
   if (selectedProfileId() !== id) {
     return;
   }
   if (daemonState.status !== ServiceStatus_Type.STARTED) {
     return;
   }
-  await startServiceWithContent(await readFile(contentPath(id), "utf-8"));
+  if (compiled !== undefined) {
+    await startServiceWithCompiledResult(id, compiled);
+  } else {
+    await startServiceWithContent(id, await readFile(contentPath(id), "utf-8"));
+  }
+}
+
+function configureProviderRefresh(
+  profileId: string,
+  compiled: CompileResult,
+): void {
+  clearProviderRefreshTimer();
+  const previousRetryCount =
+    providerRefreshState?.profileId === profileId ? providerRefreshState.retryCount : 0;
+  const usingFallback = compiled.providers.some(
+    (provider) => provider.source === "cache-fallback",
+  );
+  providerRefreshState = {
+    profileId,
+    semanticHash: compiled.semanticHash,
+    retryCount: usingFallback ? previousRetryCount + 1 : 0,
+  };
+  let refreshAt = compiled.nextRefreshAt;
+  if (usingFallback) {
+    refreshAt = Date.now() + providerRetryDelay(previousRetryCount);
+  }
+  if (refreshAt === undefined) {
+    return;
+  }
+  const delay = Math.min(Math.max(refreshAt - Date.now(), 1_000), 2_147_483_647);
+  providerRefreshTimer = setTimeout(() => {
+    providerRefreshTimer = null;
+    void refreshRunningProviders(profileId);
+  }, delay);
+}
+
+function clearProviderRefreshTimer(): void {
+  if (providerRefreshTimer !== null) {
+    clearTimeout(providerRefreshTimer);
+    providerRefreshTimer = null;
+  }
+}
+
+function clearProviderRefresh(): void {
+  clearProviderRefreshTimer();
+  providerRefreshState = null;
+}
+
+function providerRetryDelay(retryCount: number): number {
+  return Math.min(
+    PROVIDER_REFRESH_MINIMUM_RETRY_MILLISECONDS * 2 ** Math.min(retryCount, 4),
+    PROVIDER_REFRESH_MAXIMUM_RETRY_MILLISECONDS,
+  );
+}
+
+async function refreshRunningProviders(profileId: string): Promise<void> {
+  const state = providerRefreshState;
+  if (
+    state === null ||
+    state.profileId !== profileId ||
+    selectedProfileId() !== profileId ||
+    daemonState.status !== ServiceStatus_Type.STARTED
+  ) {
+    clearProviderRefresh();
+    return;
+  }
+  try {
+    await runProfileOperation(profileId, async () => {
+      if (providerRefreshState !== state || selectedProfileId() !== profileId) {
+        return;
+      }
+      const sourceContent = await readFile(contentPath(profileId), "utf-8");
+      const compiled = await compileConfiguration(sourceContent);
+      await startServiceWithCompiledResult(profileId, compiled);
+    });
+  } catch (error) {
+    let profileName = profileId;
+    try {
+      profileName = findProfile(profileId).name;
+    } catch {}
+    console.error(
+      `refresh proxy providers for profile ${profileName}: ${safeErrorCode(error)}`,
+    );
+    if (providerRefreshState === state && selectedProfileId() === profileId) {
+      const retryCount = state.retryCount + 1;
+      providerRefreshState = { ...state, retryCount };
+      providerRefreshTimer = setTimeout(() => {
+        providerRefreshTimer = null;
+        void refreshRunningProviders(profileId);
+      }, providerRetryDelay(state.retryCount));
+    }
+  }
+}
+
+function safeErrorCode(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    return String(error.code);
+  }
+  return error instanceof Error ? error.name : "unknown error";
 }
 
 function intervalOrDefault(profile: ProfileMetadata): number {
@@ -365,20 +490,19 @@ function updateRemoteProfile(id: string): Promise<void> {
       throw new Error("not a remote profile");
     }
     const remoteContent = await fetchRemoteContent(profile.remoteUrl);
-    await checkConfig(remoteContent);
+    const compiled = await compileConfiguration(remoteContent);
     try {
       const oldContent = await readFile(contentPath(profile.id), "utf-8");
       if (oldContent !== remoteContent) {
         await atomicWriteFile(contentPath(profile.id), remoteContent);
-        await reloadIfSelectedAndRunning(profile.id);
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw error;
       }
       await atomicWriteFile(contentPath(profile.id), remoteContent);
-      await reloadIfSelectedAndRunning(profile.id);
     }
+    await reloadIfSelectedAndRunning(profile.id, compiled);
     settingsDatabase()
       .prepare("UPDATE profiles SET last_updated = ? WHERE id = ?")
       .run(Date.now(), profile.id);
@@ -391,6 +515,7 @@ export async function selectProfile(id: string): Promise<void> {
   if (selectedProfileId() === id) {
     return;
   }
+  clearProviderRefresh();
   writeSelectedProfileId(id);
   notifyChanged();
   await reloadIfSelectedAndRunning(id);
@@ -402,7 +527,7 @@ export async function startSelectedProfile(): Promise<void> {
     throw new Error("no profile selected");
   }
   const content = await readFile(contentPath(selectedId), "utf-8");
-  await startServiceWithContent(content);
+  await startServiceWithContent(selectedId, content);
 }
 
 let updateTimer: NodeJS.Timeout | null = null;
@@ -476,12 +601,12 @@ const handlers: Record<
       }
       profile.remoteUrl = init.remoteUrl;
       content = await fetchRemoteContent(init.remoteUrl);
-      await checkConfig(content);
+      await compileConfiguration(content);
       profile.lastUpdated = Date.now();
     } else {
       content = init.content ?? "{}";
       if (init.content !== undefined) {
-        await checkConfig(content);
+        await compileConfiguration(content);
       }
     }
     return await insertProfile(profile, content);
@@ -491,13 +616,14 @@ const handlers: Record<
     await runProfileOperation(id, async () => {
       const profile = findProfile(id);
       let remoteContent: string | null = null;
+      let compiledRemoteContent: CompileResult | null = null;
       if (
         patch.remoteUrl !== undefined &&
         profile.type === "remote" &&
         patch.remoteUrl !== profile.remoteUrl
       ) {
         remoteContent = await fetchRemoteContent(patch.remoteUrl);
-        await checkConfig(remoteContent);
+        compiledRemoteContent = await compileConfiguration(remoteContent);
         await atomicWriteFile(contentPath(id), remoteContent);
       }
       const store = settingsDatabase();
@@ -542,7 +668,7 @@ const handlers: Record<
       notifyChanged();
       reconfigureAutoUpdate();
       if (remoteContent !== null) {
-        await reloadIfSelectedAndRunning(id);
+        await reloadIfSelectedAndRunning(id, compiledRemoteContent ?? undefined);
       }
     });
   },
@@ -550,6 +676,9 @@ const handlers: Record<
   async remove(id: string): Promise<void> {
     await runProfileOperation(id, async () => {
       findProfile(id);
+      if (providerRefreshState?.profileId === id) {
+        clearProviderRefresh();
+      }
       const store = settingsDatabase();
       store.transaction(() => {
         store.prepare("DELETE FROM profiles WHERE id = ?").run(id);
@@ -606,8 +735,10 @@ const handlers: Record<
   async writeContent(id: string, content: string): Promise<void> {
     await runProfileOperation(id, async () => {
       findProfile(id);
+      const compiled = await compileConfiguration(content);
       await atomicWriteFile(contentPath(id), content);
       notifyChanged();
+      await reloadIfSelectedAndRunning(id, compiled);
     });
   },
 
@@ -710,5 +841,6 @@ export function registerProfiles() {
       }
     },
   );
+  app.once("before-quit", clearProviderRefresh);
   reconfigureAutoUpdate();
 }

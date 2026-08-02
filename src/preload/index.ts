@@ -4,6 +4,7 @@ import type { IpcRendererEvent } from "electron";
 import {
   APP_CALL,
   APP_TITLE_BAR_OVERLAY,
+  CONFIGURATION_CALL,
   CORE_CALL,
   DAEMON_RETRY,
   DAEMON_STATE_CHANGED,
@@ -62,6 +63,10 @@ function callProfiles<T>(method: string, ...callArguments: unknown[]): Promise<T
   return callResult(PROFILES_CALL, method, ...callArguments);
 }
 
+function callConfiguration<T>(method: string, ...callArguments: unknown[]): Promise<T> {
+  return callResult(CONFIGURATION_CALL, method, ...callArguments);
+}
+
 function callSettings<T>(method: string, ...callArguments: unknown[]): Promise<T> {
   return callResult(SETTINGS_CALL, method, ...callArguments);
 }
@@ -97,6 +102,11 @@ ipcRenderer.on(UPDATES_PRESENT, () => {
 
 const bridge: DesktopBridge = {
   platform: process.platform,
+  configuration: {
+    check: (content) => callConfiguration("check", content),
+    format: (content) => callConfiguration("format", content),
+    generateSchema: () => callConfiguration("generateSchema"),
+  },
   daemon: {
     unary: (service, method, header, request) =>
       ipcRenderer.invoke(DAEMON_UNARY, service, method, header, request),

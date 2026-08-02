@@ -36,7 +36,6 @@ export function createDesktopHost(): DesktopHost {
   const transport = createIpcTransport();
   const desktopApi = new DesktopApi(transport);
   const applicationClient = createClient(ApplicationService, transport);
-  let configSchemaPromise: Promise<string> | null = null;
   const preferenceValues = { ...bridge.preferences.initial };
   const preferenceListeners = new Set<(name: string) => void>();
 
@@ -118,21 +117,9 @@ export function createDesktopHost(): DesktopHost {
       save: (state) => bridge.servers.save(state),
     },
     configuration: {
-      check: async (content) => {
-        await applicationClient.checkConfig({ content });
-      },
-      format: async (content) => (await applicationClient.formatConfig({ content })).content,
-      generateSchema: () => {
-        if (configSchemaPromise === null) {
-          configSchemaPromise = applicationClient
-            .generateConfigSchema({})
-            .then((result) => result.content);
-          configSchemaPromise.catch(() => {
-            configSchemaPromise = null;
-          });
-        }
-        return configSchemaPromise;
-      },
+      check: (content) => bridge.configuration.check(content),
+      format: (content) => bridge.configuration.format(content),
+      generateSchema: () => bridge.configuration.generateSchema(),
     },
     tools: {
       startStandaloneNetworkQualityTest: (request, options) =>

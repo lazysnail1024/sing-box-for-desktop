@@ -53,6 +53,7 @@ export interface DaemonBridge {
 }
 
 export const PROFILES_CALL = "profiles:call";
+export const CONFIGURATION_CALL = "configuration:call";
 export const PROFILES_CHANGED = "profiles:changed";
 export const SERVERS_CALL = "servers:call";
 export const PREFERENCES_CALL = "preferences:call";
@@ -171,6 +172,12 @@ export interface ProfilesBridge {
   exportData(id: string): Promise<boolean>;
   encodeData(id: string): Promise<Uint8Array>;
   onChanged(listener: () => void): () => void;
+}
+
+export interface ConfigurationBridge {
+  check(content: string): Promise<void>;
+  format(content: string): Promise<string>;
+  generateSchema(): Promise<string>;
 }
 
 export interface ServersBridge {
@@ -375,6 +382,7 @@ export interface AppBridge {
 
 export interface DesktopBridge {
   platform: string;
+  configuration: ConfigurationBridge;
   daemon: DaemonBridge;
   setup: SetupBridge;
   core: CoreBridge;

@@ -1,0 +1,8 @@
+[
+  {
+    "type": "vless",
+    "tag": "node-a",
+    "server": "a.example.com",
+    "server_port": 443
+  }
+]
